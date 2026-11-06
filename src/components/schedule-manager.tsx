@@ -7,6 +7,7 @@ import { allowedKinds, elementsFor, kindLabel, SESSION_KINDS, type SessionKind }
 import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Input } from "@/components/ui/input";
 import { CalendarPanel, type DayOff, type Period } from "@/components/schedule/calendar-panel";
+import { TimetablePdfImport } from "@/components/schedule/timetable-pdf-import";
 import { isGroupSubject, semesterInGroup } from "@/lib/group-subjects";
 
 type Option = { id: string; name: string; code?: string; email?: string };
@@ -64,14 +65,23 @@ type WeeklyRow = {
 const weekdays = ["", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 
 // Frequency of a weekly course: "interval-offset".
+// Every 3 / 4 weeks: courses of an imported timetable ("3S", "M").
 const frequencies = [
   ["1-0", "Chaque semaine"],
   ["2-0", "1 semaine sur 2 : semaines 1, 3, 5… (A)"],
   ["2-1", "1 semaine sur 2 : semaines 2, 4, 6… (B)"],
+  ["3-0", "1 semaine sur 3 : semaines 1, 4, 7…"],
+  ["3-1", "1 semaine sur 3 : semaines 2, 5, 8…"],
+  ["3-2", "1 semaine sur 3 : semaines 3, 6, 9…"],
+  ["4-0", "1 semaine sur 4 : semaines 1, 5, 9…"],
+  ["4-1", "1 semaine sur 4 : semaines 2, 6, 10…"],
+  ["4-2", "1 semaine sur 4 : semaines 3, 7, 11…"],
+  ["4-3", "1 semaine sur 4 : semaines 4, 8, 12…"],
 ] as const;
 function frequencyLabel(slot: { intervalWeeks: number; weekOffset: number }) {
   if (slot.intervalWeeks === 1) return "";
-  return slot.weekOffset ? " · 1 semaine sur 2 (B)" : " · 1 semaine sur 2 (A)";
+  if (slot.intervalWeeks === 2) return slot.weekOffset ? " · 1 semaine sur 2 (B)" : " · 1 semaine sur 2 (A)";
+  return ` · 1 semaine sur ${slot.intervalWeeks} (semaine ${slot.weekOffset + 1})`;
 }
 
 function toKey(date: Date) {
@@ -114,7 +124,7 @@ const emptyForm = {
   kind: "",
 };
 
-export function ScheduleManager() {
+export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [professors, setProfessors] = useState<Option[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
@@ -355,6 +365,9 @@ export function ScheduleManager() {
       </div>
 
       <CalendarPanel periods={periods} daysOff={daysOff} onChange={reloadAll} onMessage={setMessage} />
+
+      {/* Admin only: it can create teacher accounts. */}
+      {isAdmin ? <TimetablePdfImport periods={periods} onDone={() => void reloadAll()} /> : null}
 
       <form onSubmit={save} className="surface-card grid gap-3 rounded-xl p-5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="flex gap-1 rounded-lg bg-surface-2 p-1 sm:col-span-2 lg:col-span-4" role="tablist">

@@ -10,5 +10,5 @@ export default async function SchedulePage() {
   ) {
     redirect("/classes");
   }
-  return <ScheduleManager />;
+  return <ScheduleManager isAdmin={session.role === "ADMIN"} />;
 }

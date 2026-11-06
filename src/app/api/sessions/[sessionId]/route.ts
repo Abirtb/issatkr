@@ -17,6 +17,14 @@ import { clientIp } from "@/lib/rate-limit";
 async function onFacNetwork(req: Request, role: string) {
   return role === "ADMIN" || ipAllowed(clientIp(req), await getAllowedNetworks());
 }
+// A sub-group session (G1…) lists its students. While nobody in the class is
+// assigned to that sub-group yet, the whole class, so the roll call stays possible.
+async function subgroupFilter(classId: string, subgroup: string) {
+  if (!subgroup) return {};
+  const assigned = await prisma.student.count({ where: { classId, active: true, subgroup } });
+  return assigned ? { subgroup } : {};
+}
+
 const OFF_NETWORK =
   "Appel impossible hors de la faculté : connectez-vous au WiFi de la faculté puis réessayez.";
 
@@ -52,7 +60,7 @@ export async function GET(
 
     // A sub-group session (TP1…) lists only the students of that sub-group.
     const students = await prisma.student.findMany({
-      where: { classId: session.classId, active: true, ...(session.subgroup ? { subgroup: session.subgroup } : {}) },
+      where: { classId: session.classId, active: true, ...(await subgroupFilter(session.classId, session.subgroup)) },
       select: { id: true, matricule: true, firstName: true, lastName: true, status: true },
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
     });
@@ -127,7 +135,7 @@ export async function PUT(
         id: { in: uniqueStudentIds },
         classId: session.classId,
         active: true,
-        ...(session.subgroup ? { subgroup: session.subgroup } : {}),
+        ...(await subgroupFilter(session.classId, session.subgroup)),
       },
       select: { id: true, status: true },
     });

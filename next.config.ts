@@ -43,6 +43,8 @@ const nextConfig: NextConfig = {
   // Self-contained server bundle (.next/standalone) for the Docker image.
   output: "standalone",
   poweredByHeader: false,
+  // Loaded as is on the server (timetable PDF import): not bundled.
+  serverExternalPackages: ["pdfjs-dist"],
   async rewrites() {
     return [{ source: "/health", destination: "/api/health" }];
   },

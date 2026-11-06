@@ -20,8 +20,9 @@ const slotSchema = z.object({
   professorId: z.string().min(1),
   weekday: z.coerce.number().int().min(1).max(7),
   // 1 = every week, 2 = every other week (weekOffset 0: 1st week, 1: 2nd week).
-  intervalWeeks: z.coerce.number().int().min(1).max(2).default(1),
-  weekOffset: z.coerce.number().int().min(0).max(1).default(0),
+  // Up to 4: every 3 weeks / monthly courses of an imported timetable.
+  intervalWeeks: z.coerce.number().int().min(1).max(4).default(1),
+  weekOffset: z.coerce.number().int().min(0).max(3).default(0),
   startTime: time,
   endTime: z.union([time, z.literal("")]).optional(),
   room: z.string().trim().max(80).optional(),
@@ -62,7 +63,7 @@ function slotData(input: z.infer<typeof slotSchema>) {
     professorId: input.professorId,
     weekday: input.weekday,
     intervalWeeks: input.intervalWeeks,
-    weekOffset: input.intervalWeeks === 1 ? 0 : input.weekOffset,
+    weekOffset: input.weekOffset % input.intervalWeeks,
     startTime: input.startTime,
     endTime: input.endTime || null,
     room: input.room || null,

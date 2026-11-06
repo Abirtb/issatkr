@@ -363,6 +363,31 @@ export function AdminClasses() {
     }
   }
 
+  // G1 / G2 (/ G3) in alphabetical order, for courses given to half a group.
+  async function splitSubgroups(count: number) {
+    if (!openId) return;
+    const already = students.some((student) => student.subgroup);
+    const question = count
+      ? `Répartir les ${students.length} étudiants en ${count} sous-groupes (G1${count > 2 ? ", G2" : ""} et G${count}) par ordre alphabétique ?`
+      : "Retirer les sous-groupes de tous les étudiants de cette classe ?";
+    if (!window.confirm(already && count ? `${question}
+Les sous-groupes actuels seront remplacés.` : question)) return;
+    const response = await fetch(`/api/admin/classes/${openId}/subgroups`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ count }),
+    });
+    const data = await response.json();
+    setMessage(
+      response.ok
+        ? count
+          ? `Sous-groupes créés : ${data.sizes.map((size: number, at: number) => `G${at + 1} = ${size}`).join(", ")} étudiants`
+          : "Sous-groupes retirés"
+        : data.error,
+    );
+    if (response.ok) await loadStudents(openId);
+  }
+
   async function deactivateStudent(studentId: string) {
     if (!openId || !window.confirm("Retirer cet étudiant de la classe ?")) return;
     const response = await fetch(
@@ -857,7 +882,7 @@ export function AdminClasses() {
                   <Input
                     value={studentForm.subgroup}
                     onChange={(event) => setStudentForm({ ...studentForm, subgroup: event.target.value })}
-                    placeholder="Sous-groupe (TP1…)"
+                    placeholder="Sous-groupe (G1…)"
                     aria-label="Sous-groupe"
                     list="subgroup-options"
                   />
@@ -865,6 +890,21 @@ export function AdminClasses() {
                     Ajouter étudiant
                   </Button>
                 </form>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted">Sous-groupes (TP, PQ) :</span>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => void splitSubgroups(2)} disabled={!students.length}>
+                    Répartir en 2 (G1, G2)
+                  </Button>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => void splitSubgroups(3)} disabled={!students.length}>
+                    Répartir en 3
+                  </Button>
+                  {students.some((student) => student.subgroup) ? (
+                    <Button type="button" size="sm" variant="secondary" onClick={() => void splitSubgroups(0)}>
+                      Retirer
+                    </Button>
+                  ) : null}
+                </div>
 
                 <datalist id="subgroup-options">
                   {[...new Set(students.map((student) => student.subgroup).filter(Boolean))].sort().map((item) => (
@@ -1022,7 +1062,7 @@ export function AdminClasses() {
                       onChange={(event) =>
                         setEditingStudent({ ...editingStudent, subgroup: event.target.value })
                       }
-                      placeholder="Sous-groupe (TP1…)"
+                      placeholder="Sous-groupe (G1…)"
                       aria-label="Sous-groupe"
                       list="subgroup-options"
                     />
