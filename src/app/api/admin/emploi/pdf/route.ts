@@ -58,6 +58,7 @@ export async function POST(req: Request) {
         pages: new Set(parsed.courses.map((course) => course.page)).size,
         rows: plan.rows,
         newTeachers: plan.newTeachers,
+        subgroupSplits: plan.subgroupSplits.map(({ className, count, students }) => ({ className, count, students })),
         unknownGroups: plan.unknownGroups,
         unmatched: plan.unmatched,
         warnings: plan.warnings,

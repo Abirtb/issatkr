@@ -10,6 +10,7 @@ import { personKey } from "./parse-upload";
 import { dateKey, occurrenceDates, parseExcluded, removeFutureSessions, scheduleDate, type DayOffRange } from "./recurrence";
 import { allowedKinds, type SessionKind } from "./session-kind";
 import { bestSubject, matchTokens } from "./subject-match";
+import { splitIntoSubgroups, subgroupNumber } from "./subgroups";
 import type { PdfTimetable } from "./timetable-pdf";
 
 export const classKey = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -51,6 +52,9 @@ export type TimetablePlan = {
   newTeachers: { name: string; grade: string }[];
   unknownGroups: { group: string; lines: number }[];
   unmatched: UnmatchedLabel[];
+  // Classes with TP sous-groupes in the file and no student assigned yet:
+  // split alphabetically at import (G1, G2…).
+  subgroupSplits: { classId: string; className: string; count: number; students: number }[];
   warnings: string[];
   problems: string[];
 };
@@ -177,8 +181,40 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
     return true;
   });
 
+  // Sous-groupes needed per class (a "_1" alone still means at least 2).
+  const needed = new Map<string, number>();
+  for (const row of unique) {
+    const number = subgroupNumber(row.subgroup);
+    if (number) needed.set(row.classId, Math.max(needed.get(row.classId) ?? 2, number));
+  }
+  const counts = await prisma.student.groupBy({
+    by: ["classId"],
+    where: { classId: { in: [...needed.keys()] }, active: true },
+    _count: { _all: true },
+  });
+  const assigned = new Set(
+    (
+      await prisma.student.findMany({
+        where: { classId: { in: [...needed.keys()] }, active: true, subgroup: { not: "" } },
+        select: { classId: true },
+        distinct: ["classId"],
+      })
+    ).map((student) => student.classId),
+  );
+  const subgroupSplits = [...needed]
+    .filter(([classId]) => !assigned.has(classId))
+    .map(([classId, count]) => ({
+      classId,
+      className: classes.find((cls) => cls.id === classId)?.name ?? "",
+      count,
+      students: counts.find((entry) => entry.classId === classId)?._count._all ?? 0,
+    }))
+    .filter((split) => split.students > 0)
+    .sort((a, b) => a.className.localeCompare(b.className));
+
   return {
     semester: parsed.semester,
+    subgroupSplits,
     rows: unique,
     newTeachers: [...newTeachers.values()],
     unknownGroups: [...unknownGroups].map(([group, lines]) => ({ group, lines })).sort((a, b) => a.group.localeCompare(b.group)),
@@ -188,7 +224,14 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
   };
 }
 
-export type ImportResult = { teachersCreated: number; courses: number; sessions: number; replaced: number; skipped: number };
+export type ImportResult = {
+  teachersCreated: number;
+  courses: number;
+  sessions: number;
+  replaced: number;
+  skipped: number;
+  classesSplit: number;
+};
 
 // Writes the plan: missing teachers, weekly courses and their sessions from
 // today to the end of the period. With `replace`, the period's weekly courses
@@ -227,6 +270,16 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
         });
         teacherIds.set(key, user.id);
         teachersCreated++;
+      }
+
+      // TP sous-groupes: each class with none assigned yet is split in
+      // alphabetical order (a split made by hand is kept).
+      let classesSplit = 0;
+      for (const split of plan.subgroupSplits) {
+        const already = await tx.student.count({ where: { classId: split.classId, active: true, subgroup: { not: "" } } });
+        if (already) continue;
+        await splitIntoSubgroups(tx, split.classId, split.count);
+        classesSplit++;
       }
 
       let replaced = 0;
@@ -318,7 +371,7 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
           sessions += dates.length;
         }
       }
-      return { teachersCreated, courses, sessions, replaced, skipped };
+      return { teachersCreated, courses, sessions, replaced, skipped, classesSplit };
     },
     { timeout: 120_000, maxWait: 10_000 },
   );

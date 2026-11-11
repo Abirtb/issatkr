@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ensureClassGroups } from "@/lib/subgroups";
 import { requireAdmin, authFailure } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { throttleUser } from "@/lib/rate-limit";
@@ -101,6 +102,7 @@ export async function POST(req: Request) {
         let classesUpdated = 0;
         let studentsCreated = 0;
         let studentsUpdated = 0;
+        const importedClassIds: string[] = [];
 
         // Detected level, created when missing (e.g. "L1 · Licence 1" on an
         // empty database), so a class never stays without its level.
@@ -163,6 +165,7 @@ export async function POST(req: Request) {
           }
 
           groupLevels.set(group.sheetName, cls.levelId);
+          importedClassIds.push(cls.id);
 
           const uniqueStudents = [
             ...new Map(
@@ -234,8 +237,14 @@ export async function POST(req: Request) {
           : null;
         // "Parcours" text of the file → official parcours (LI…), if imported.
         await linkClassesToParcours(tx);
+        // Each class is divided into two groups G1 / G2 (TP), editable in « Gérer ».
+        let classesSplit = 0;
+        for (const classId of new Set(importedClassIds)) {
+          if ((await ensureClassGroups(tx, classId)) === "split") classesSplit++;
+        }
 
         return {
+          classesSplit,
           classesCreated,
           classesUpdated,
           studentsCreated,

@@ -37,6 +37,7 @@ type Preview = {
   pages: number;
   rows: Row[];
   newTeachers: { name: string; grade: string }[];
+  subgroupSplits: { className: string; count: number; students: number }[];
   unknownGroups: { group: string; lines: number }[];
   unmatched: Unmatched[];
   warnings: string[];
@@ -94,6 +95,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
     setMessage(
       `Import terminé : ${data.courses} cours hebdomadaires, ${data.sessions} séances créées` +
         (data.teachersCreated ? `, ${data.teachersCreated} enseignants ajoutés (sans e-mail)` : "") +
+        (data.classesSplit ? `, ${data.classesSplit} classes réparties en sous-groupes TP` : "") +
         (data.replaced ? `, ${data.replaced} anciens cours remplacés` : "") +
         (data.skipped ? `, ${data.skipped} déjà présents` : "") +
         ".",
@@ -228,6 +230,19 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
             </div>
           ) : null}
 
+          {preview.subgroupSplits.length ? (
+            <div className="rounded-lg border border-gold/40 bg-gold/10 p-3 text-sm">
+              <p className="font-medium">
+                Sous-groupes TP : {preview.subgroupSplits.length} classes seront réparties automatiquement, par ordre alphabétique
+              </p>
+              <p className="mt-1 text-muted">
+                {preview.subgroupSplits.map((split) => `${split.className} : ${split.students} étudiants → ${Array.from({ length: split.count }, (_, at) => `G${at + 1}`).join(" / ")}`).join(" · ")}
+              </p>
+              <p className="mt-1 text-xs text-muted">
+                Chaque séance de TP « G1 » ne listera que les étudiants de G1. Pour suivre les listes officielles de TP, déplacez les étudiants dans Classes → Gérer → Modifier. Une répartition déjà faite n’est jamais modifiée.
+              </p>
+            </div>
+          ) : null}
           {preview.newTeachers.length ? (
             <details className="text-sm">
               <summary className="cursor-pointer font-medium">Enseignants à créer ({preview.newTeachers.length})</summary>

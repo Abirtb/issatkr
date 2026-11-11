@@ -245,7 +245,8 @@ export function AdminClasses() {
     const lines: string[] = [];
     if (schoolFile) {
       lines.push(
-        `${data.classesCreated} classes créées, ${data.classesUpdated} mises à jour · ${data.studentsCreated} étudiants créés, ${data.studentsUpdated} mis à jour`,
+        `${data.classesCreated} classes créées, ${data.classesUpdated} mises à jour · ${data.studentsCreated} étudiants créés, ${data.studentsUpdated} mis à jour` +
+          (data.classesSplit ? ` · ${data.classesSplit} classes divisées en 2 groupes (G1 / G2, modifiables dans « Gérer »)` : ""),
       );
       for (const group of data.groups ?? []) {
         if (group.level) lines.push(`${group.className} → niveau ${group.level}`);
@@ -892,7 +893,13 @@ Les sous-groupes actuels seront remplacés.` : question)) return;
                 </form>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                  <span className="text-muted">Sous-groupes (TP, PQ) :</span>
+                  <span className="text-muted">
+                    Groupes :{" "}
+                    {[...new Set(students.map((student) => student.subgroup).filter(Boolean))]
+                      .sort()
+                      .map((group) => `${group} = ${students.filter((student) => student.subgroup === group).length}`)
+                      .join(" · ") || "aucun"}
+                  </span>
                   <Button type="button" size="sm" variant="secondary" onClick={() => void splitSubgroups(2)} disabled={!students.length}>
                     Répartir en 2 (G1, G2)
                   </Button>
