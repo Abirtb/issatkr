@@ -1,25 +1,25 @@
-// Turns the teachers' timetable PDF into weekly courses: groups → classes,
-// teachers → accounts (created when missing), short matière names → EE of the
-// group's parcours. `planTimetableImport` only reads (preview);
-// `applyTimetableImport` writes.
-import { hashPassword } from "./auth";
+// Turns the teachers' timetable PDF into weekly courses, linked only to what
+// already exists: groups → classes, teachers → their accounts, short matière
+// names → EE of the group's parcours. Nothing else is created or changed (no
+// teacher, class, matière or student). `planTimetableImport` only reads
+// (preview); `applyTimetableImport` writes the courses and their sessions.
 import { prisma } from "./db";
-import { unusablePassword } from "./account-tokens";
 import { groupYear } from "./group-subjects";
 import { personKey } from "./parse-upload";
 import { dateKey, occurrenceDates, parseExcluded, removeFutureSessions, scheduleDate, type DayOffRange } from "./recurrence";
 import { allowedKinds, type SessionKind } from "./session-kind";
 import { bestSubject, matchTokens } from "./subject-match";
-import { splitIntoSubgroups, subgroupNumber } from "./subgroups";
 import type { PdfTimetable } from "./timetable-pdf";
 
 export const classKey = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 // One choice per (parcours, short name): the same EE everywhere in that parcours.
 export const labelKey = (parcoursId: string | null, label: string) => `${parcoursId ?? "-"}|${matchTokens(label).join(" ")}`;
+// Choice of account for a teacher name of the PDF.
+export const teacherKey = (name: string) => `teacher|${personKey(name)}`;
 
 export type PlanRow = {
   teacher: string;
-  teacherId: string | null; // null: account to create
+  teacherId: string | null; // null: no account found (course not imported)
   classId: string;
   className: string;
   subgroup: string;
@@ -49,24 +49,28 @@ export type UnmatchedLabel = {
 export type TimetablePlan = {
   semester: number | null;
   rows: PlanRow[];
-  newTeachers: { name: string; grade: string }[];
+  // Names of the PDF without an account on the platform: to link by hand.
+  unknownTeachers: { key: string; name: string; lines: number }[];
+  teachers: { id: string; name: string }[];
   unknownGroups: { group: string; lines: number }[];
   unmatched: UnmatchedLabel[];
-  // Classes with TP sous-groupes in the file and no student assigned yet:
-  // split alphabetically at import (G1, G2…).
-  subgroupSplits: { classId: string; className: string; count: number; students: number }[];
   warnings: string[];
   problems: string[];
 };
 
-type Overrides = Record<string, string>; // labelKey → subjectId, or "" to skip
+// labelKey → subjectId, teacherKey → userId; "" = do not import.
+type Overrides = Record<string, string>;
 
 export async function planTimetableImport(parsed: PdfTimetable, overrides: Overrides = {}): Promise<TimetablePlan> {
   const [classes, users, subjects] = await Promise.all([
     prisma.class.findMany({
       select: { id: true, name: true, code: true, parcoursId: true, semester: true, levelId: true, level: { select: { code: true } }, parcours: { select: { code: true } } },
     }),
-    prisma.user.findMany({ where: { role: { in: ["PROF", "DEPARTMENT_HEAD"] } }, select: { id: true, name: true } }),
+    prisma.user.findMany({
+      where: { role: { in: ["PROF", "DEPARTMENT_HEAD"] }, active: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    }),
     prisma.subject.findMany({
       where: { active: true },
       select: {
@@ -89,6 +93,7 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
     teacherByKey.set(key, teacherByKey.has(key) ? null : user.id);
   }
   const subjectById = new Map(subjects.map((subject) => [subject.id, subject]));
+  const userIds = new Set(users.map((user) => user.id));
 
   // EE of a class for the semester of the file (S1 of year 2 = semester 3…).
   const candidatesFor = (cls: (typeof classes)[number]) => {
@@ -105,14 +110,24 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
   const rows: PlanRow[] = [];
   const unknownGroups = new Map<string, number>();
   const unmatched = new Map<string, UnmatchedLabel>();
-  const newTeachers = new Map<string, { name: string; grade: string }>();
+  const unknownTeachers = new Map<string, { key: string; name: string; lines: number }>();
   const warnings: string[] = [];
   const resolved = new Map<string, { id: string; name: string } | null>();
 
   for (const course of parsed.courses) {
-    const key = personKey(course.teacher);
-    const teacherId = teacherByKey.get(key) ?? null;
-    if (!teacherId) newTeachers.set(key, { name: course.teacher, grade: course.grade });
+    const tkey = teacherKey(course.teacher);
+    let teacherId: string | null;
+    if (tkey in overrides) {
+      teacherId = userIds.has(overrides[tkey]) ? overrides[tkey] : null;
+      if (!teacherId) continue; // "do not import" for this teacher
+    } else {
+      teacherId = teacherByKey.get(personKey(course.teacher)) ?? null;
+      if (!teacherId) {
+        const entry = unknownTeachers.get(tkey) ?? { key: tkey, name: course.teacher, lines: 0 };
+        entry.lines += course.groups.length;
+        unknownTeachers.set(tkey, entry);
+      }
+    }
     for (const target of course.groups) {
       const cls = classByKey.get(classKey(target.group));
       if (!cls) {
@@ -181,42 +196,11 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
     return true;
   });
 
-  // Sous-groupes needed per class (a "_1" alone still means at least 2).
-  const needed = new Map<string, number>();
-  for (const row of unique) {
-    const number = subgroupNumber(row.subgroup);
-    if (number) needed.set(row.classId, Math.max(needed.get(row.classId) ?? 2, number));
-  }
-  const counts = await prisma.student.groupBy({
-    by: ["classId"],
-    where: { classId: { in: [...needed.keys()] }, active: true },
-    _count: { _all: true },
-  });
-  const assigned = new Set(
-    (
-      await prisma.student.findMany({
-        where: { classId: { in: [...needed.keys()] }, active: true, subgroup: { not: "" } },
-        select: { classId: true },
-        distinct: ["classId"],
-      })
-    ).map((student) => student.classId),
-  );
-  const subgroupSplits = [...needed]
-    .filter(([classId]) => !assigned.has(classId))
-    .map(([classId, count]) => ({
-      classId,
-      className: classes.find((cls) => cls.id === classId)?.name ?? "",
-      count,
-      students: counts.find((entry) => entry.classId === classId)?._count._all ?? 0,
-    }))
-    .filter((split) => split.students > 0)
-    .sort((a, b) => a.className.localeCompare(b.className));
-
   return {
     semester: parsed.semester,
-    subgroupSplits,
     rows: unique,
-    newTeachers: [...newTeachers.values()],
+    unknownTeachers: [...unknownTeachers.values()].sort((a, b) => a.name.localeCompare(b.name, "fr")),
+    teachers: users.map(({ id, name }) => ({ id, name })),
     unknownGroups: [...unknownGroups].map(([group, lines]) => ({ group, lines })).sort((a, b) => a.group.localeCompare(b.group)),
     unmatched: [...unmatched.values()].sort((a, b) => a.parcours.localeCompare(b.parcours) || a.label.localeCompare(b.label)),
     warnings,
@@ -225,21 +209,20 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
 }
 
 export type ImportResult = {
-  teachersCreated: number;
   courses: number;
   sessions: number;
   replaced: number;
   skipped: number;
-  classesSplit: number;
+  // Lines left out: no matière chosen or no teacher account.
+  notImported: number;
 };
 
-// Writes the plan: missing teachers, weekly courses and their sessions from
-// today to the end of the period. With `replace`, the period's weekly courses
+// Writes the plan: weekly courses and their sessions from today to the end of
+// the period, only for lines linked to a teacher and a matière. With `replace`, the period's weekly courses
 // of the groups in the file are stopped first (their past or marked sessions stay).
 export async function applyTimetableImport(plan: TimetablePlan, periodId: string, replace: boolean): Promise<ImportResult> {
-  const rows = plan.rows.filter((row) => row.subjectId);
+  const rows = plan.rows.filter((row) => row.subjectId && row.teacherId);
   const period = await prisma.academicPeriod.findUniqueOrThrow({ where: { id: periodId } });
-  const placeholderHash = await hashPassword(unusablePassword());
   const today = dateKey(new Date());
   const daysOff: DayOffRange[] = (await prisma.dayOff.findMany()).map((item) => ({ startDate: dateKey(item.startDate), endDate: dateKey(item.endDate) }));
   const subjectIds = [...new Set(rows.map((row) => row.subjectId!))];
@@ -250,38 +233,6 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
 
   return prisma.$transaction(
     async (tx) => {
-      // Teachers missing from the platform (no e-mail, invitation later).
-      const teacherIds = new Map<string, string>();
-      let teachersCreated = 0;
-      for (const row of rows) {
-        if (row.teacherId) teacherIds.set(personKey(row.teacher), row.teacherId);
-      }
-      // Accounts created since the preview (another import): never twice.
-      for (const user of await tx.user.findMany({ where: { role: { in: ["PROF", "DEPARTMENT_HEAD"] } }, select: { id: true, name: true } })) {
-        const key = personKey(user.name);
-        if (!teacherIds.has(key)) teacherIds.set(key, user.id);
-      }
-      for (const teacher of plan.newTeachers) {
-        const key = personKey(teacher.name);
-        if (teacherIds.has(key) || !rows.some((row) => personKey(row.teacher) === key)) continue;
-        const user = await tx.user.create({
-          data: { name: teacher.name, grade: teacher.grade || null, password: placeholderHash, role: "PROF", awaitingActivation: true },
-          select: { id: true },
-        });
-        teacherIds.set(key, user.id);
-        teachersCreated++;
-      }
-
-      // TP sous-groupes: each class with none assigned yet is split in
-      // alphabetical order (a split made by hand is kept).
-      let classesSplit = 0;
-      for (const split of plan.subgroupSplits) {
-        const already = await tx.student.count({ where: { classId: split.classId, active: true, subgroup: { not: "" } } });
-        if (already) continue;
-        await splitIntoSubgroups(tx, split.classId, split.count);
-        classesSplit++;
-      }
-
       let replaced = 0;
       const existing = await tx.weeklySlot.findMany({
         where: { periodId, classId: { in: classIds } },
@@ -324,7 +275,7 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
             periodId,
             classId: row.classId,
             subjectId: subject.id,
-            professorId: teacherIds.get(personKey(row.teacher)) ?? null,
+            professorId: row.teacherId,
             weekday: row.weekday,
             startTime: row.startTime,
             endTime: row.endTime,
@@ -371,7 +322,7 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
           sessions += dates.length;
         }
       }
-      return { teachersCreated, courses, sessions, replaced, skipped, classesSplit };
+      return { courses, sessions, replaced, skipped, notImported: plan.rows.length - rows.length };
     },
     { timeout: 120_000, maxWait: 10_000 },
   );

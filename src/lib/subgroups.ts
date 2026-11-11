@@ -22,9 +22,6 @@ export async function splitIntoSubgroups(tx: Prisma.TransactionClient, classId: 
   return sizes;
 }
 
-// "G2" → 2 (0 when not a numbered sous-groupe).
-export const subgroupNumber = (value: string) => Number(value.match(/^G(\d+)$/)?.[1] ?? 0);
-
 // After a scolarité import: a class nobody has split yet is divided into
 // G1 / G2 (alphabetical); in a class already split, new students join the
 // smaller group. A split changed by hand is kept.

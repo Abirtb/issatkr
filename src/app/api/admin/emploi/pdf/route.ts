@@ -9,8 +9,8 @@ import { parseTimetablePdf } from "@/lib/timetable-pdf";
 import { hasExpectedSignature } from "@/lib/upload-signature";
 
 // Teachers' timetable PDF (one page per teacher) → weekly courses of a
-// semester. mode=preview reads only; mode=import writes. Admin only: it can
-// create teacher accounts.
+// semester, linked to the existing teachers, classes and matières.
+// mode=preview reads only; mode=import writes the courses. Admin only.
 export async function POST(req: Request) {
   try {
     const admin = await requireAdmin();
@@ -57,8 +57,8 @@ export async function POST(req: Request) {
         period: period.name,
         pages: new Set(parsed.courses.map((course) => course.page)).size,
         rows: plan.rows,
-        newTeachers: plan.newTeachers,
-        subgroupSplits: plan.subgroupSplits.map(({ className, count, students }) => ({ className, count, students })),
+        unknownTeachers: plan.unknownTeachers,
+        teachers: plan.teachers,
         unknownGroups: plan.unknownGroups,
         unmatched: plan.unmatched,
         warnings: plan.warnings,

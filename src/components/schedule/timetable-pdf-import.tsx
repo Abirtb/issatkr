@@ -36,8 +36,8 @@ type Preview = {
   period: string;
   pages: number;
   rows: Row[];
-  newTeachers: { name: string; grade: string }[];
-  subgroupSplits: { className: string; count: number; students: number }[];
+  unknownTeachers: { key: string; name: string; lines: number }[];
+  teachers: { id: string; name: string }[];
   unknownGroups: { group: string; lines: number }[];
   unmatched: Unmatched[];
   warnings: string[];
@@ -94,8 +94,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
     }
     setMessage(
       `Import terminé : ${data.courses} cours hebdomadaires, ${data.sessions} séances créées` +
-        (data.teachersCreated ? `, ${data.teachersCreated} enseignants ajoutés (sans e-mail)` : "") +
-        (data.classesSplit ? `, ${data.classesSplit} classes réparties en sous-groupes TP` : "") +
+        (data.notImported ? `, ${data.notImported} lignes non importées (enseignant ou matière non choisis)` : "") +
         (data.replaced ? `, ${data.replaced} anciens cours remplacés` : "") +
         (data.skipped ? `, ${data.skipped} déjà présents` : "") +
         ".",
@@ -106,7 +105,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
     onDone();
   }
 
-  const ready = preview ? preview.rows.filter((row) => row.subjectId).length : 0;
+  const ready = preview ? preview.rows.filter((row) => row.subjectId && row.teacherId).length : 0;
   const teachers = useMemo(() => [...new Set(preview?.rows.map((row) => row.teacher) ?? [])].sort((a, b) => a.localeCompare(b, "fr")), [preview]);
   const shown = preview?.rows.filter((row) => row.teacher === (teacher || teachers[0])) ?? [];
   const markers = preview
@@ -131,7 +130,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
         <div>
           <h2 className="font-semibold">Importer l’emploi du temps des enseignants (PDF)</h2>
           <p className="text-sm text-muted">
-            Enseignants, groupes, sous-groupes, matières, type (Cours / TD / TP), salles et fréquence (PQ = une semaine sur deux) sont lus dans le PDF.
+            Chaque cours du PDF est relié aux enseignants, groupes et matières déjà présents sur la plateforme : rien d’autre n’est créé ni modifié.
             Rien n’est enregistré avant « Importer ».
           </p>
         </div>
@@ -169,7 +168,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
           <div className="grid gap-2 text-sm sm:grid-cols-4">
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.pages}</b><br />enseignants dans le PDF</div>
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{ready}</b> / {preview.rows.length}<br />cours prêts à importer</div>
-            <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.newTeachers.length}</b><br />enseignants à créer (sans e-mail)</div>
+            <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.unknownTeachers.length}</b><br />enseignants à relier</div>
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.unmatched.length}</b><br />matières à choisir</div>
           </div>
           {preview.semester && !preview.period.includes(String(preview.semester)) ? (
@@ -230,25 +229,42 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
             </div>
           ) : null}
 
-          {preview.subgroupSplits.length ? (
-            <div className="rounded-lg border border-gold/40 bg-gold/10 p-3 text-sm">
-              <p className="font-medium">
-                Sous-groupes TP : {preview.subgroupSplits.length} classes seront réparties automatiquement, par ordre alphabétique
+          {preview.unknownTeachers.length ? (
+            <div className="space-y-2">
+              <p className="text-sm font-medium">
+                Enseignants du PDF introuvables sur la plateforme : choisissez le compte correspondant, puis « Mettre à jour ».
+                Aucun compte n’est créé ; sans choix, leurs cours ne sont pas importés.
               </p>
-              <p className="mt-1 text-muted">
-                {preview.subgroupSplits.map((split) => `${split.className} : ${split.students} étudiants → ${Array.from({ length: split.count }, (_, at) => `G${at + 1}`).join(" / ")}`).join(" · ")}
-              </p>
-              <p className="mt-1 text-xs text-muted">
-                Chaque séance de TP « G1 » ne listera que les étudiants de G1. Pour suivre les listes officielles de TP, déplacez les étudiants dans Classes → Gérer → Modifier. Une répartition déjà faite n’est jamais modifiée.
-              </p>
+              <div className="max-h-[320px] overflow-auto rounded-lg border border-border">
+                <table className="w-full min-w-[560px] text-sm">
+                  <thead className="sticky top-0 bg-surface-2 text-left text-muted">
+                    <tr><th className="px-3 py-2">Dans le PDF</th><th className="px-3 py-2">Compte sur la plateforme</th></tr>
+                  </thead>
+                  <tbody>
+                    {preview.unknownTeachers.map((item) => (
+                      <tr key={item.key} className="border-t border-border">
+                        <td className="px-3 py-2 font-medium">{item.name} <span className="text-xs text-muted">({item.lines} cours)</span></td>
+                        <td className="px-3 py-2">
+                          <select
+                            value={choices[item.key] ?? ""}
+                            onChange={(event) => setChoices({ ...choices, [item.key]: event.target.value })}
+                            className="h-9 w-full rounded-lg border border-border bg-surface px-2"
+                            aria-label={`Compte pour ${item.name}`}
+                          >
+                            <option value="">À choisir…</option>
+                            <option value={SKIP}>Ne pas importer</option>
+                            {preview.teachers.map((teacherOption) => (
+                              <option key={teacherOption.id} value={teacherOption.id}>{teacherOption.name}</option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Button variant="secondary" onClick={() => void send("preview")} disabled={busy}>Mettre à jour l’aperçu</Button>
             </div>
-          ) : null}
-          {preview.newTeachers.length ? (
-            <details className="text-sm">
-              <summary className="cursor-pointer font-medium">Enseignants à créer ({preview.newTeachers.length})</summary>
-              <p className="mt-1 text-muted">{preview.newTeachers.map((item) => item.name).join(", ")}</p>
-              <p className="mt-1 text-xs text-muted">Comptes sans e-mail : ajoutez l’e-mail puis envoyez l’invitation depuis « Utilisateurs ».</p>
-            </details>
           ) : null}
           {preview.warnings.length ? (
             <details className="text-sm">
@@ -275,7 +291,10 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
                       <td className="px-3 py-2">{days[row.weekday]}</td>
                       <td className="px-3 py-2">{row.startTime}–{row.endTime}</td>
                       <td className="px-3 py-2">{row.className}{row.subgroup ? ` (${row.subgroup})` : ""}</td>
-                      <td className="px-3 py-2">{row.subjectName || <span className="text-red-600">{row.subjectLabel} : à choisir</span>}</td>
+                      <td className="px-3 py-2">
+                        {row.subjectName || <span className="text-red-600">{row.subjectLabel} : à choisir</span>}
+                        {row.teacherId ? null : <span className="block text-xs text-red-600">enseignant à relier</span>}
+                      </td>
                       <td className="px-3 py-2">{kindLabel(row.kind)}</td>
                       <td className="px-3 py-2">{row.room}</td>
                       <td className="px-3 py-2">{frequency(row)}</td>
