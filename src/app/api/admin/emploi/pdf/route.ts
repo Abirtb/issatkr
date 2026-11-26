@@ -60,7 +60,7 @@ export async function POST(req: Request) {
         unknownTeachers: plan.unknownTeachers,
         teachers: plan.teachers,
         unknownGroups: plan.unknownGroups,
-        unmatched: plan.unmatched,
+        matieres: plan.matieres,
         warnings: plan.warnings,
         problems: plan.problems,
       });

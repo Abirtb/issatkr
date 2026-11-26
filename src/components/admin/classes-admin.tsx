@@ -883,7 +883,7 @@ Les sous-groupes actuels seront remplacés.` : question)) return;
                   <Input
                     value={studentForm.subgroup}
                     onChange={(event) => setStudentForm({ ...studentForm, subgroup: event.target.value })}
-                    placeholder="Sous-groupe (G1…)"
+                    placeholder="Sous-groupe (G1, G2…)"
                     aria-label="Sous-groupe"
                     list="subgroup-options"
                   />
@@ -1069,7 +1069,7 @@ Les sous-groupes actuels seront remplacés.` : question)) return;
                       onChange={(event) =>
                         setEditingStudent({ ...editingStudent, subgroup: event.target.value })
                       }
-                      placeholder="Sous-groupe (G1…)"
+                      placeholder="Sous-groupe (G1, G2…)"
                       aria-label="Sous-groupe"
                       list="subgroup-options"
                     />

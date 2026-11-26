@@ -44,6 +44,17 @@ const studentSchema = z.object({
   classId: z.string().min(1).optional(),
 });
 
+// A student added by hand to a class split into G1 / G2 joins the smaller
+// group ("" while the class has no groups).
+async function smallerGroup(classId: string) {
+  const groups = await prisma.student.groupBy({
+    by: ["subgroup"],
+    where: { classId, active: true, subgroup: { not: "" } },
+    _count: { _all: true },
+  });
+  return groups.sort((a, b) => a._count._all - b._count._all || a.subgroup.localeCompare(b.subgroup))[0]?.subgroup ?? "";
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -88,7 +99,7 @@ export async function POST(
           email: student.email || null,
           phone: student.phone || null,
           status: student.status ?? null,
-          subgroup: student.subgroup ?? "",
+          subgroup: student.subgroup || (await smallerGroup(id)),
           classId: id,
         },
       });

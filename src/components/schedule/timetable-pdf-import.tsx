@@ -9,6 +9,7 @@ type Row = {
   teacher: string;
   teacherId: string | null;
   className: string;
+  level: string;
   subgroup: string;
   subjectId: string | null;
   subjectName: string;
@@ -23,13 +24,17 @@ type Row = {
   weekOffset: number;
   marker: string;
 };
-type Unmatched = {
+type Matiere = {
   key: string;
   label: string;
   parcours: string;
+  level: string;
   groups: string[];
   lines: number;
   candidates: { id: string; code: string; name: string }[];
+  subjectId: string;
+  auto: boolean;
+  skipped: boolean;
 };
 type Preview = {
   semester: number | null;
@@ -39,7 +44,7 @@ type Preview = {
   unknownTeachers: { key: string; name: string; lines: number }[];
   teachers: { id: string; name: string }[];
   unknownGroups: { group: string; lines: number }[];
-  unmatched: Unmatched[];
+  matieres: Matiere[];
   warnings: string[];
   problems: string[];
 };
@@ -169,7 +174,10 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.pages}</b><br />enseignants dans le PDF</div>
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{ready}</b> / {preview.rows.length}<br />cours prêts à importer</div>
             <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.unknownTeachers.length}</b><br />enseignants à relier</div>
-            <div className="rounded-lg bg-surface-2 p-3"><b className="text-lg">{preview.unmatched.length}</b><br />matières à choisir</div>
+            <div className="rounded-lg bg-surface-2 p-3">
+              <b className="text-lg">{preview.matieres.filter((item) => !item.subjectId && !item.skipped).length}</b> / {preview.matieres.length}
+              <br />matières à choisir
+            </div>
           </div>
           {preview.semester && !preview.period.includes(String(preview.semester)) ? (
             <p className="rounded-lg border border-gold/40 bg-gold/10 p-3 text-sm">
@@ -191,37 +199,53 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
             </div>
           ) : null}
 
-          {preview.unmatched.length ? (
+          {preview.matieres.length ? (
             <div className="space-y-2">
               <p className="text-sm font-medium">
-                Matières non reconnues : choisissez l’élément d’enseignement correspondant (une fois par parcours), puis « Mettre à jour ».
+                Matières : chaque nom du PDF est relié à une matière du niveau du groupe. Vérifiez, changez si besoin
+                (une fois par parcours), puis « Mettre à jour l’aperçu ».
               </p>
-              <div className="max-h-[420px] overflow-auto rounded-lg border border-border">
-                <table className="w-full min-w-[640px] text-sm">
+              <div className="max-h-[460px] overflow-auto rounded-lg border border-border">
+                <table className="w-full min-w-[720px] text-sm">
                   <thead className="sticky top-0 bg-surface-2 text-left text-muted">
-                    <tr><th className="px-3 py-2">Dans le PDF</th><th className="px-3 py-2">Parcours · groupes</th><th className="px-3 py-2">Matière</th></tr>
+                    <tr>
+                      <th className="px-3 py-2">Dans le PDF</th>
+                      <th className="px-3 py-2">Niveau · groupes</th>
+                      <th className="px-3 py-2">Matière (du niveau)</th>
+                    </tr>
                   </thead>
                   <tbody>
-                    {preview.unmatched.map((item) => (
-                      <tr key={item.key} className="border-t border-border">
-                        <td className="px-3 py-2 font-medium">{item.label} <span className="text-xs text-muted">({item.lines})</span></td>
-                        <td className="px-3 py-2 text-muted">{item.parcours} · {item.groups.slice(0, 4).join(", ")}{item.groups.length > 4 ? "…" : ""}</td>
-                        <td className="px-3 py-2">
-                          <select
-                            value={choices[item.key] ?? ""}
-                            onChange={(event) => setChoices({ ...choices, [item.key]: event.target.value })}
-                            className="h-9 w-full rounded-lg border border-border bg-surface px-2"
-                            aria-label={`Matière pour ${item.label}`}
-                          >
-                            <option value="">À choisir…</option>
-                            <option value={SKIP}>Ne pas importer</option>
-                            {item.candidates.map((candidate) => (
-                              <option key={candidate.id} value={candidate.id}>{candidate.code} · {candidate.name}</option>
-                            ))}
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
+                    {preview.matieres.map((item) => {
+                      const value = choices[item.key] ?? (item.skipped ? SKIP : item.subjectId);
+                      return (
+                        <tr key={item.key} className={`border-t border-border ${value ? "" : "bg-red-500/5"}`}>
+                          <td className="px-3 py-2 font-medium">
+                            {item.label} <span className="text-xs text-muted">({item.lines})</span>
+                            {item.auto && !choices[item.key] ? <span className="block text-xs text-muted">trouvée automatiquement</span> : null}
+                          </td>
+                          <td className="px-3 py-2 text-muted">
+                            {item.level || "—"} · {item.groups.slice(0, 4).join(", ")}{item.groups.length > 4 ? "…" : ""}
+                          </td>
+                          <td className="px-3 py-2">
+                            <select
+                              value={value}
+                              onChange={(event) => setChoices({ ...choices, [item.key]: event.target.value })}
+                              className="h-9 w-full rounded-lg border border-border bg-surface px-2"
+                              aria-label={`Matière pour ${item.label}`}
+                            >
+                              <option value="">À choisir…</option>
+                              <option value={SKIP}>Ne pas importer</option>
+                              {item.candidates.map((candidate) => (
+                                <option key={candidate.id} value={candidate.id}>{candidate.code} · {candidate.name}</option>
+                              ))}
+                            </select>
+                            {!item.candidates.length ? (
+                              <span className="mt-1 block text-xs text-red-600">Aucune matière pour ce niveau : importez les EE du parcours.</span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -283,13 +307,14 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
             <div className="mt-2 overflow-x-auto rounded-lg border border-border">
               <table className="w-full min-w-[760px] text-sm">
                 <thead className="bg-surface-2 text-left text-muted">
-                  <tr><th className="px-3 py-2">Jour</th><th className="px-3 py-2">Horaire</th><th className="px-3 py-2">Groupe</th><th className="px-3 py-2">Matière</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Salle</th><th className="px-3 py-2">Fréquence</th></tr>
+                  <tr><th className="px-3 py-2">Jour</th><th className="px-3 py-2">Horaire</th><th className="px-3 py-2">Niveau</th><th className="px-3 py-2">Groupe</th><th className="px-3 py-2">Matière</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Salle</th><th className="px-3 py-2">Fréquence</th></tr>
                 </thead>
                 <tbody>
                   {shown.map((row, index) => (
                     <tr key={index} className="border-t border-border">
                       <td className="px-3 py-2">{days[row.weekday]}</td>
                       <td className="px-3 py-2">{row.startTime}–{row.endTime}</td>
+                      <td className="px-3 py-2">{row.level || "—"}</td>
                       <td className="px-3 py-2">{row.className}{row.subgroup ? ` (${row.subgroup})` : ""}</td>
                       <td className="px-3 py-2">
                         {row.subjectName || <span className="text-red-600">{row.subjectLabel} : à choisir</span>}

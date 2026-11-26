@@ -22,6 +22,7 @@ export type PlanRow = {
   teacherId: string | null; // null: no account found (course not imported)
   classId: string;
   className: string;
+  level: string; // level code of the group (L1, L2…)
   subgroup: string;
   subjectId: string | null;
   subjectName: string;
@@ -37,13 +38,19 @@ export type PlanRow = {
   marker: string;
 };
 
-export type UnmatchedLabel = {
+// One short matière name of the PDF, per parcours: the EE it is linked to
+// (found automatically or chosen), among the matières of the group's level.
+export type MatiereChoice = {
   key: string;
   label: string;
   parcours: string;
+  level: string;
   groups: string[];
   lines: number;
   candidates: { id: string; code: string; name: string }[];
+  subjectId: string; // "" = none yet
+  auto: boolean; // found automatically (not chosen by hand)
+  skipped: boolean; // « Ne pas importer »
 };
 
 export type TimetablePlan = {
@@ -53,7 +60,7 @@ export type TimetablePlan = {
   unknownTeachers: { key: string; name: string; lines: number }[];
   teachers: { id: string; name: string }[];
   unknownGroups: { group: string; lines: number }[];
-  unmatched: UnmatchedLabel[];
+  matieres: MatiereChoice[];
   warnings: string[];
   problems: string[];
 };
@@ -64,7 +71,16 @@ type Overrides = Record<string, string>;
 export async function planTimetableImport(parsed: PdfTimetable, overrides: Overrides = {}): Promise<TimetablePlan> {
   const [classes, users, subjects] = await Promise.all([
     prisma.class.findMany({
-      select: { id: true, name: true, code: true, parcoursId: true, semester: true, levelId: true, level: { select: { code: true } }, parcours: { select: { code: true } } },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        parcoursId: true,
+        semester: true,
+        levelId: true,
+        level: { select: { code: true } },
+        parcours: { select: { code: true } },
+      },
     }),
     prisma.user.findMany({
       where: { role: { in: ["PROF", "DEPARTMENT_HEAD"] }, active: true },
@@ -78,7 +94,9 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
         code: true,
         name: true,
         elements: { select: { parcoursId: true, semester: true, hoursLecture: true, hoursTutorial: true, hoursLab: true } },
+        curricula: { select: { levelId: true } },
       },
+      orderBy: { name: "asc" },
     }),
   ]);
   const classByKey = new Map<string, (typeof classes)[number]>();
@@ -95,21 +113,33 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
   const subjectById = new Map(subjects.map((subject) => [subject.id, subject]));
   const userIds = new Set(users.map((user) => user.id));
 
-  // EE of a class for the semester of the file (S1 of year 2 = semester 3…).
+  // Matières of the group's level only: the EE of its parcours for its year
+  // (the semester of the file first: S1 of year 2 = semester 3…), else its
+  // programme (level). Never the whole catalogue.
+  const levelSubjects = new Map<string, { semester: typeof subjects; level: typeof subjects }>();
   const candidatesFor = (cls: (typeof classes)[number]) => {
-    if (!cls.parcoursId) return [];
+    const cached = levelSubjects.get(cls.id);
+    if (cached) return cached;
     const year = groupYear({ name: cls.name, levelId: cls.levelId, parcoursId: cls.parcoursId, semester: cls.semester, level: cls.level });
     const wanted = Number.isFinite(year) && parsed.semester ? 2 * year - (parsed.semester % 2) : null;
-    const ofParcours = subjects.filter((subject) => subject.elements.some((element) => element.parcoursId === cls.parcoursId));
-    const ofSemester = wanted
-      ? ofParcours.filter((subject) => subject.elements.some((element) => element.parcoursId === cls.parcoursId && element.semester === wanted))
-      : [];
-    return ofSemester.length ? ofSemester : ofParcours;
+    const ofYear = subjects.filter((subject) =>
+      subject.elements.some(
+        (element) => element.parcoursId === cls.parcoursId && (!Number.isFinite(year) || Math.ceil(element.semester / 2) === year),
+      ),
+    );
+    const ofSemester = ofYear.filter((subject) =>
+      subject.elements.some((element) => element.parcoursId === cls.parcoursId && element.semester === wanted),
+    );
+    const ofProgramme = cls.levelId ? subjects.filter((subject) => subject.curricula.some((entry) => entry.levelId === cls.levelId)) : [];
+    const level = [...new Set([...ofSemester, ...ofYear, ...ofProgramme])];
+    const result = { semester: ofSemester.length ? ofSemester : level, level };
+    levelSubjects.set(cls.id, result);
+    return result;
   };
 
   const rows: PlanRow[] = [];
   const unknownGroups = new Map<string, number>();
-  const unmatched = new Map<string, UnmatchedLabel>();
+  const matieres = new Map<string, MatiereChoice>();
   const unknownTeachers = new Map<string, { key: string; name: string; lines: number }>();
   const warnings: string[] = [];
   const resolved = new Map<string, { id: string; name: string } | null>();
@@ -135,28 +165,31 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
         continue;
       }
       const lkey = labelKey(cls.parcoursId, course.subjectLabel);
-      let subject: { id: string; name: string } | null | undefined;
-      if (lkey in overrides) {
-        const chosen = overrides[lkey] ? subjectById.get(overrides[lkey]) : undefined;
-        subject = chosen ? { id: chosen.id, name: chosen.name } : null;
-      } else {
-        if (!resolved.has(lkey)) resolved.set(lkey, bestSubject(course.subjectLabel, candidatesFor(cls)));
-        subject = resolved.get(lkey);
-        if (!subject) {
-          const entry = unmatched.get(lkey) ?? {
-            key: lkey,
-            label: course.subjectLabel,
-            parcours: cls.parcours?.code ?? "sans parcours",
-            groups: [],
-            lines: 0,
-            candidates: (candidatesFor(cls).length ? candidatesFor(cls) : subjects).map(({ id, code, name }) => ({ id, code, name })),
-          };
-          if (!entry.groups.includes(cls.name)) entry.groups.push(cls.name);
-          entry.lines++;
-          unmatched.set(lkey, entry);
-        }
+      const candidates = candidatesFor(cls);
+      if (!resolved.has(lkey)) {
+        const found = bestSubject(course.subjectLabel, candidates.semester) ?? bestSubject(course.subjectLabel, candidates.level);
+        resolved.set(lkey, found ? { id: found.id, name: found.name } : null);
       }
-      if (subject === null && lkey in overrides) continue; // skipped on purpose
+      const automatic = resolved.get(lkey) ?? null;
+      const chosenId = lkey in overrides ? overrides[lkey] : undefined;
+      const chosen = chosenId ? subjectById.get(chosenId) : undefined;
+      const subject = chosenId === undefined ? automatic : chosen ? { id: chosen.id, name: chosen.name } : null;
+      const entry = matieres.get(lkey) ?? {
+        key: lkey,
+        label: course.subjectLabel,
+        parcours: cls.parcours?.code ?? "sans parcours",
+        level: cls.level?.code ?? "",
+        groups: [],
+        lines: 0,
+        candidates: candidates.level.map(({ id, code, name }) => ({ id, code, name })),
+        subjectId: subject?.id ?? "",
+        auto: chosenId === undefined && Boolean(automatic),
+        skipped: chosenId === "",
+      };
+      if (!entry.groups.includes(cls.name)) entry.groups.push(cls.name);
+      entry.lines++;
+      matieres.set(lkey, entry);
+      if (chosenId === "") continue; // « Ne pas importer »
       const full = subject ? subjectById.get(subject.id) : undefined;
       if (full && !allowedKinds(full.elements, cls.parcoursId).includes(course.kind)) {
         warnings.push(`${cls.name} · ${full.name} : ${course.kind === "COURS" ? "Cours" : course.kind} sans heures prévues dans l’EE (${course.teacher})`);
@@ -166,6 +199,7 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
         teacherId,
         classId: cls.id,
         className: cls.name,
+        level: cls.level?.code ?? "",
         subgroup: target.subgroup,
         subjectId: subject?.id ?? null,
         subjectName: subject?.name ?? "",
@@ -202,7 +236,14 @@ export async function planTimetableImport(parsed: PdfTimetable, overrides: Overr
     unknownTeachers: [...unknownTeachers.values()].sort((a, b) => a.name.localeCompare(b.name, "fr")),
     teachers: users.map(({ id, name }) => ({ id, name })),
     unknownGroups: [...unknownGroups].map(([group, lines]) => ({ group, lines })).sort((a, b) => a.group.localeCompare(b.group)),
-    unmatched: [...unmatched.values()].sort((a, b) => a.parcours.localeCompare(b.parcours) || a.label.localeCompare(b.label)),
+    // Still to choose first, then by level and name.
+    matieres: [...matieres.values()].sort(
+      (a, b) =>
+        Number(Boolean(a.subjectId) || a.skipped) - Number(Boolean(b.subjectId) || b.skipped) ||
+        a.level.localeCompare(b.level) ||
+        a.parcours.localeCompare(b.parcours) ||
+        a.label.localeCompare(b.label, "fr"),
+    ),
     warnings,
     problems: parsed.problems,
   };
