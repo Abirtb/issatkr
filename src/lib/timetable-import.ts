@@ -6,10 +6,11 @@
 import { prisma } from "./db";
 import { groupYear } from "./group-subjects";
 import { personKey } from "./parse-upload";
-import { dateKey, occurrenceDates, parseExcluded, removeFutureSessions, scheduleDate, type DayOffRange } from "./recurrence";
+import { dateKey, daysOffFor, loadDaysOff, occurrenceDates, parseExcluded, removeFutureSessions, scheduleDate } from "./recurrence";
 import { allowedKinds, type SessionKind } from "./session-kind";
 import { bestSubject, matchTokens } from "./subject-match";
 import type { PdfTimetable } from "./timetable-pdf";
+import { clashMessage, findClash, type Named } from "./schedule-conflicts";
 
 export const classKey = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 // One choice per (parcours, short name): the same EE everywhere in that parcours.
@@ -256,7 +257,11 @@ export type ImportResult = {
   skipped: number;
   // Lines left out: no matière chosen or no teacher account.
   notImported: number;
+  // Lines left out because the group, the teacher or the room is already booked.
+  conflicts: string[];
 };
+
+const WEEKDAYS = ["", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 
 // Writes the plan: weekly courses and their sessions from today to the end of
 // the period, only for lines linked to a teacher and a matière. With `replace`, the period's weekly courses
@@ -265,12 +270,16 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
   const rows = plan.rows.filter((row) => row.subjectId && row.teacherId);
   const period = await prisma.academicPeriod.findUniqueOrThrow({ where: { id: periodId } });
   const today = dateKey(new Date());
-  const daysOff: DayOffRange[] = (await prisma.dayOff.findMany()).map((item) => ({ startDate: dateKey(item.startDate), endDate: dateKey(item.endDate) }));
+  const daysOff = await loadDaysOff(prisma);
   const subjectIds = [...new Set(rows.map((row) => row.subjectId!))];
   const subjects = new Map(
     (await prisma.subject.findMany({ where: { id: { in: subjectIds } }, select: { id: true, name: true, code: true } })).map((s) => [s.id, s]),
   );
   const classIds = [...new Set(rows.map((row) => row.classId))];
+  // Days off concerning each group's level only.
+  const levelOf = new Map(
+    (await prisma.class.findMany({ where: { id: { in: classIds } }, select: { id: true, levelId: true } })).map((cls) => [cls.id, cls.levelId]),
+  );
 
   return prisma.$transaction(
     async (tx) => {
@@ -289,6 +298,16 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
           existingKeys.add([slot.classId, slot.subjectId, slot.weekday, slot.startTime, slot.subgroup, slot.intervalWeeks, slot.weekOffset].join("|"));
         }
       }
+
+      // Courses of the period already booked (all groups, for teachers and
+      // rooms too): a line that clashes with one is left out (lib/schedule-conflicts).
+      const booked: (Named & { weekday: number })[] = (
+        await tx.weeklySlot.findMany({
+          where: { periodId },
+          include: { class: { select: { name: true } }, subject: { select: { name: true } }, professor: { select: { name: true } } },
+        })
+      ).map((slot) => ({ ...slot, className: slot.class.name, subjectName: slot.subject.name, professorName: slot.professor?.name }));
+      const conflicts: string[] = [];
 
       // Sessions already planned (one-off ones included): never duplicated.
       const taken = new Set(
@@ -311,6 +330,29 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
         }
         existingKeys.add(key);
         const subject = subjects.get(row.subjectId!)!;
+        const candidate: Named = {
+          classId: row.classId,
+          subgroup: row.subgroup,
+          professorId: row.teacherId,
+          subjectId: subject.id,
+          room: row.room || null,
+          startTime: row.startTime,
+          endTime: row.endTime,
+          intervalWeeks: row.intervalWeeks,
+          weekOffset: row.weekOffset,
+          className: row.className,
+          subjectName: subject.name,
+          professorName: row.teacher,
+        };
+        const found = findClash(
+          candidate,
+          booked.filter((slot) => slot.weekday === row.weekday),
+        );
+        if (found) {
+          conflicts.push(`${row.teacher} · ${row.className}${row.subgroup ? ` ${row.subgroup}` : ""} · ${subject.name} : ${clashMessage(found.reason, found.other, WEEKDAYS[row.weekday])}`);
+          continue;
+        }
+        booked.push({ ...candidate, weekday: row.weekday });
         const slot = await tx.weeklySlot.create({
           data: {
             periodId,
@@ -332,7 +374,7 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
         const dates = occurrenceDates(
           { startDate: dateKey(period.startDate), endDate: dateKey(period.endDate) },
           row.weekday,
-          daysOff,
+          daysOffFor(daysOff, levelOf.get(row.classId)),
           parseExcluded(""),
           today,
           row.intervalWeeks,
@@ -363,7 +405,7 @@ export async function applyTimetableImport(plan: TimetablePlan, periodId: string
           sessions += dates.length;
         }
       }
-      return { courses, sessions, replaced, skipped, notImported: plan.rows.length - rows.length };
+      return { courses, sessions, replaced, skipped, notImported: plan.rows.length - rows.length, conflicts };
     },
     { timeout: 120_000, maxWait: 10_000 },
   );

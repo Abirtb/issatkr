@@ -10,6 +10,7 @@ import {
   parseWorkbook,
 } from "@/lib/parse-upload";
 import { parseKind } from "@/lib/session-kind";
+import { clashMessage, findClash } from "@/lib/schedule-conflicts";
 
 export async function POST(req: Request) {
   try {
@@ -130,6 +131,32 @@ export async function POST(req: Request) {
           startTime: e.startTime,
         },
       });
+      // The group, the teacher and the room must be free (lib/schedule-conflicts).
+      const sameDay = await prisma.session.findMany({
+        where: { date, ...(exists ? { id: { not: exists.id } } : {}) },
+        include: { class: { select: { name: true } }, professor: { select: { name: true } } },
+      });
+      const found = findClash(
+        {
+          classId: cls.id,
+          subgroup: exists?.subgroup ?? "",
+          professorId: professor.id,
+          subjectId: subject.id,
+          room: e.room || exists?.room || null,
+          startTime: e.startTime,
+          endTime: e.endTime || exists?.endTime || null,
+        },
+        sameDay,
+      );
+      if (found) {
+        skipped++;
+        const day = date.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+        errors.push(
+          `${cls.name} · ${subject.name} : ` +
+            clashMessage(found.reason, { ...found.other, className: found.other.class.name, subjectName: found.other.courseName, professorName: found.other.professor?.name }, day),
+        );
+        continue;
+      }
       if (exists) {
         await prisma.session.update({
           where: { id: exists.id },

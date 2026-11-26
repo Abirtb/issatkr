@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdmin, authFailure } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { timetablePdfImportEnabled } from "@/lib/features";
 import { MAX_IMPORT_BYTES } from "@/lib/parse-upload";
 import { throttleUser } from "@/lib/rate-limit";
 import { audit, logServerError } from "@/lib/security-log";
@@ -14,6 +15,9 @@ import { hasExpectedSignature } from "@/lib/upload-signature";
 export async function POST(req: Request) {
   try {
     const admin = await requireAdmin();
+    if (!timetablePdfImportEnabled()) {
+      return NextResponse.json({ error: "L’import du PDF des emplois du temps est désactivé." }, { status: 403 });
+    }
     const throttled = throttleUser(admin.id, "import");
     if (throttled) return throttled;
     const form = await req.formData();

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 export async function GET() {
   try {
     await requireScheduleManager();
-    const [classes, professors, subjects, subgroups] = await Promise.all([
+    const [classes, professors, subjects, subgroups, levels] = await Promise.all([
       prisma.class.findMany({
         include: { level: true },
         orderBy: { name: "asc" },
@@ -36,6 +36,12 @@ export async function GET() {
         select: { classId: true, subgroup: true },
         orderBy: { subgroup: "asc" },
       }),
+      // For the levels concerned by a day off.
+      prisma.academicLevel.findMany({
+        where: { active: true },
+        select: { id: true, code: true, name: true },
+        orderBy: { code: "asc" },
+      }),
     ]);
     return NextResponse.json({
       classes: classes.map((item) => ({
@@ -44,6 +50,7 @@ export async function GET() {
       })),
       professors,
       subjects,
+      levels,
     });
   } catch (error) {
     const denied = authFailure(error);

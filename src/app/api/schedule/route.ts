@@ -2,10 +2,41 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireScheduleManager, authFailure } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { dateKey, isDayOff, scheduleDate } from "@/lib/recurrence";
+import { dateKey, daysOffFor, isDayOff, scheduleDate } from "@/lib/recurrence";
 import { audit } from "@/lib/security-log";
 import { recalculateAlertsForStudents } from "@/lib/alerts";
 import { allowedKinds, kindLabel, SESSION_KINDS } from "@/lib/session-kind";
+import { ClashError, clashMessage, findClash } from "@/lib/schedule-conflicts";
+
+// The group, the teacher and the room must be free at that time on that date,
+// weekly courses' sessions included (lib/schedule-conflicts).
+async function checkFree(input: z.infer<typeof sessionSchema>) {
+  const others = await prisma.session.findMany({
+    where: { date: scheduleDate(input.date), ...(input.id ? { id: { not: input.id } } : {}) },
+    include: {
+      class: { select: { name: true } },
+      professor: { select: { name: true } },
+    },
+  });
+  const candidate = {
+    id: input.id,
+    classId: input.classId,
+    subgroup: input.subgroup ?? "",
+    professorId: input.professorId,
+    subjectId: input.subjectId,
+    room: input.room || null,
+    startTime: input.startTime,
+    endTime: input.endTime || null,
+  };
+  const found = findClash(candidate, others);
+  if (found) {
+    const other = found.other;
+    const day = new Date(`${input.date}T12:00:00`).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+    throw new ClashError(
+      clashMessage(found.reason, { ...other, className: other.class.name, subjectName: other.courseName, professorName: other.professor?.name }, day),
+    );
+  }
+}
 
 const sessionSchema = z.object({
   id: z.string().min(1).optional(),
@@ -32,12 +63,17 @@ class KindError extends Error {
 }
 
 // A one-off session on a holiday is allowed (e.g. a make-up class), with a warning.
-async function dayOffWarning(date: string) {
+// Only the days off concerning the group's level count.
+async function dayOffWarning(date: string, levelId: string | null) {
   const daysOff = await prisma.dayOff.findMany({
     where: { startDate: { lte: scheduleDate(date) }, endDate: { gte: scheduleDate(date) } },
+    include: { levels: { select: { id: true } } },
   });
-  const ranges = daysOff.map((item) => ({ startDate: dateKey(item.startDate), endDate: dateKey(item.endDate) }));
-  return isDayOff(date, ranges) ? `Attention : ${daysOff[0].label} (jour non travaillé).` : null;
+  const concerned = daysOff.filter(
+    (item) => daysOffFor([{ startDate: "", endDate: "", levelIds: item.levels.map((level) => level.id) }], levelId).length,
+  );
+  const ranges = concerned.map((item) => ({ startDate: dateKey(item.startDate), endDate: dateKey(item.endDate) }));
+  return isDayOff(date, ranges) ? `Attention : ${concerned[0].label} (jour non travaillé).` : null;
 }
 
 // Moving or deleting one occurrence of a weekly course: it must not come back
@@ -116,7 +152,8 @@ export async function POST(req: Request) {
   try {
     const actor = await requireScheduleManager();
     const input = sessionSchema.parse(await req.json());
-    const { subject } = await resolveReferences(input);
+    const { cls, subject } = await resolveReferences(input);
+    await checkFree(input);
     const session = await prisma.session.create({
       data: {
         classId: input.classId,
@@ -139,7 +176,7 @@ export async function POST(req: Request) {
       selfAssigned: session.professorId === actor.id,
     }, req);
     return NextResponse.json(
-      { ...session, warning: await dayOffWarning(input.date) },
+      { ...session, warning: await dayOffWarning(input.date, cls.levelId) },
       { status: 201 },
     );
   } catch (error) {
@@ -148,7 +185,7 @@ export async function POST(req: Request) {
     const message =
       error instanceof z.ZodError
         ? error.issues[0]?.message
-        : error instanceof KindError
+        : error instanceof KindError || error instanceof ClashError
           ? error.message
           : "Séance invalide ou déjà existante";
     return NextResponse.json({ error: message }, { status: 400 });
@@ -162,7 +199,8 @@ export async function PATCH(req: Request) {
     if (!input.id) {
       return NextResponse.json({ error: "ID requis" }, { status: 400 });
     }
-    const { subject } = await resolveReferences(input);
+    const { cls, subject } = await resolveReferences(input);
+    await checkFree(input);
     const before = await prisma.session.findUnique({
       where: { id: input.id },
       select: { weeklySlotId: true, date: true, kind: true, subjectId: true, attendances: { select: { studentId: true } } },
@@ -197,14 +235,14 @@ export async function PATCH(req: Request) {
       professorId: session.professorId,
       selfAssigned: session.professorId === actor.id,
     }, req);
-    return NextResponse.json({ ...session, warning: await dayOffWarning(input.date) });
+    return NextResponse.json({ ...session, warning: await dayOffWarning(input.date, cls.levelId) });
   } catch (error) {
     const denied = authFailure(error);
     if (denied) return denied;
     const message =
       error instanceof z.ZodError
         ? error.issues[0]?.message
-        : error instanceof KindError
+        : error instanceof KindError || error instanceof ClashError
           ? error.message
           : "Modification impossible";
     return NextResponse.json({ error: message }, { status: 400 });

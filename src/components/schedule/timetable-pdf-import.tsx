@@ -102,7 +102,11 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
         (data.notImported ? `, ${data.notImported} lignes non importées (enseignant ou matière non choisis)` : "") +
         (data.replaced ? `, ${data.replaced} anciens cours remplacés` : "") +
         (data.skipped ? `, ${data.skipped} déjà présents` : "") +
-        ".",
+        "." +
+        (data.conflicts?.length
+          ? `\n${data.conflicts.length} ligne(s) non importée(s), créneau déjà occupé :\n${data.conflicts.slice(0, 20).join("\n")}` +
+            (data.conflicts.length > 20 ? `\n… et ${data.conflicts.length - 20} autre(s)` : "")
+          : ""),
     );
     setPreview(null);
     setFile(null);
@@ -166,7 +170,7 @@ export function TimetablePdfImport({ periods, onDone }: { periods: { id: string;
           {busy ? "Lecture…" : "Analyser le PDF"}
         </Button>
       ) : null}
-      {message ? <p className="text-sm text-gold">{message}</p> : null}
+      {message ? <p className="whitespace-pre-line text-sm text-gold">{message}</p> : null}
 
       {preview ? (
         <div className="space-y-4">

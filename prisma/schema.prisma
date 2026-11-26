@@ -72,6 +72,7 @@ model AcademicLevel {
   thresholds    AbsenceThreshold[]
   alertStates   AlertState[]
   notifications NotificationLog[]
+  daysOff       DayOff[]            @relation("DayOffLevels")
 }
 
 model Subject {
@@ -188,11 +189,13 @@ model AcademicPeriod {
 // Holiday or vacation (one day: startDate = endDate). No weekly course is
 // generated on these days.
 model DayOff {
-  id        String   @id @default(cuid())
+  id        String          @id @default(cuid())
   label     String
   startDate DateTime
   endDate   DateTime
-  createdAt DateTime @default(now())
+  // Levels concerned (e.g. a DS week for the licence only); none = every level.
+  levels    AcademicLevel[] @relation("DayOffLevels")
+  createdAt DateTime        @default(now())
 }
 
 // "Every Monday 08:30-10:00" during a period. The real sessions are generated

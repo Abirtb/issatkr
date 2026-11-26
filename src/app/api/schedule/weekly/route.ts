@@ -10,6 +10,34 @@ import {
 } from "@/lib/recurrence";
 import { audit } from "@/lib/security-log";
 import { allowedKinds, kindLabel, SESSION_KINDS } from "@/lib/session-kind";
+import { ClashError, clashMessage, findClash } from "@/lib/schedule-conflicts";
+import type { Prisma } from "@prisma/client";
+
+const weekdays = ["", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+
+// The group, the teacher and the room must be free at that time (lib/schedule-conflicts).
+async function checkFree(tx: Prisma.TransactionClient, input: z.infer<typeof slotSchema>) {
+  const data = slotData(input);
+  const others = await tx.weeklySlot.findMany({
+    where: { periodId: data.periodId, weekday: data.weekday, ...(input.id ? { id: { not: input.id } } : {}) },
+    include: {
+      class: { select: { name: true } },
+      subject: { select: { name: true } },
+      professor: { select: { name: true } },
+    },
+  });
+  const found = findClash({ ...data, id: input.id }, others);
+  if (found) {
+    const other = found.other;
+    throw new ClashError(
+      clashMessage(
+        found.reason,
+        { ...other, className: other.class.name, subjectName: other.subject.name, professorName: other.professor?.name },
+        weekdays[data.weekday],
+      ),
+    );
+  }
+}
 
 const time = z.string().regex(/^\d{2}:\d{2}$/);
 const slotSchema = z.object({
@@ -99,6 +127,7 @@ export async function POST(req: Request) {
     const input = slotSchema.parse(await req.json());
     await checkReferences(input);
     const { id, result } = await inTransaction(async (tx) => {
+      await checkFree(tx, input);
       const slot = await tx.weeklySlot.create({ data: slotData(input) });
       return { id: slot.id, result: await syncWeeklySlot(tx, slot.id) };
     });
@@ -110,7 +139,7 @@ export async function POST(req: Request) {
     const message =
       error instanceof z.ZodError
         ? error.issues[0]?.message
-        : error instanceof KindError
+        : error instanceof KindError || error instanceof ClashError
           ? error.message
           : "Cours hebdomadaire invalide";
     return NextResponse.json({ error: message }, { status: 400 });
@@ -126,6 +155,7 @@ export async function PATCH(req: Request) {
     const slotId = input.id;
     await checkReferences(input);
     const result = await inTransaction(async (tx) => {
+      await checkFree(tx, input);
       await tx.weeklySlot.update({ where: { id: slotId }, data: slotData(input) });
       return syncWeeklySlot(tx, slotId);
     });
@@ -137,7 +167,7 @@ export async function PATCH(req: Request) {
     const message =
       error instanceof z.ZodError
         ? error.issues[0]?.message
-        : error instanceof KindError
+        : error instanceof KindError || error instanceof ClashError
           ? error.message
           : "Modification impossible";
     return NextResponse.json({ error: message }, { status: 400 });

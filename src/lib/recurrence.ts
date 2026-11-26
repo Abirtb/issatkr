@@ -33,7 +33,14 @@ export function parseExcluded(value: string) {
   return new Set(value.split(",").map((item) => item.trim()).filter(Boolean));
 }
 
-export type DayOffRange = { startDate: string; endDate: string };
+// levelIds: the levels concerned; empty / missing = every level.
+export type DayOffRange = { startDate: string; endDate: string; levelIds?: string[] };
+
+// The days off that concern a group of this level. A group with no level only
+// follows the days off of every level.
+export function daysOffFor(daysOff: DayOffRange[], levelId: string | null | undefined) {
+  return daysOff.filter((range) => !range.levelIds?.length || (levelId ? range.levelIds.includes(levelId) : false));
+}
 
 export function isDayOff(key: string, daysOff: DayOffRange[]) {
   return daysOff.some((range) => key >= range.startDate && key <= range.endDate);
@@ -73,9 +80,13 @@ function addResult(total: SyncResult, part: SyncResult) {
   return total;
 }
 
-async function loadDaysOff(tx: Tx): Promise<DayOffRange[]> {
-  const rows = await tx.dayOff.findMany({ select: { startDate: true, endDate: true } });
-  return rows.map((row) => ({ startDate: dateKey(row.startDate), endDate: dateKey(row.endDate) }));
+export async function loadDaysOff(tx: Tx): Promise<DayOffRange[]> {
+  const rows = await tx.dayOff.findMany({ select: { startDate: true, endDate: true, levels: { select: { id: true } } } });
+  return rows.map((row) => ({
+    startDate: dateKey(row.startDate),
+    endDate: dateKey(row.endDate),
+    levelIds: row.levels.map((level) => level.id),
+  }));
 }
 
 // Brings the future sessions of one weekly course in line with it. Only
@@ -90,14 +101,14 @@ export async function syncWeeklySlot(
   const result = emptyResult();
   const slot = await tx.weeklySlot.findUnique({
     where: { id: slotId },
-    include: { period: true, subject: true },
+    include: { period: true, subject: true, class: { select: { levelId: true } } },
   });
   if (!slot) return result;
   const targets = new Set(
     occurrenceDates(
       { startDate: dateKey(slot.period.startDate), endDate: dateKey(slot.period.endDate) },
       slot.weekday,
-      daysOff ?? (await loadDaysOff(tx)),
+      daysOffFor(daysOff ?? (await loadDaysOff(tx)), slot.class.levelId),
       parseExcluded(slot.excludedDates),
       today,
       slot.intervalWeeks,

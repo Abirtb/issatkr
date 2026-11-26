@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { allowedKinds, elementsFor, kindLabel, SESSION_KINDS, type SessionKind } from "@/lib/session-kind";
 import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Input } from "@/components/ui/input";
-import { CalendarPanel, type DayOff, type Period } from "@/components/schedule/calendar-panel";
+import { CalendarPanel, concernedText, type DayOff, type Level, type Period } from "@/components/schedule/calendar-panel";
 import { TimetablePdfImport } from "@/components/schedule/timetable-pdf-import";
 import { isGroupSubject, semesterInGroup } from "@/lib/group-subjects";
 
@@ -84,6 +84,14 @@ function frequencyLabel(slot: { intervalWeeks: number; weekOffset: number }) {
   return ` · 1 semaine sur ${slot.intervalWeeks} (semaine ${slot.weekOffset + 1})`;
 }
 
+const normalize = (text: string) =>
+  text
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
 function toKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
@@ -124,12 +132,13 @@ const emptyForm = {
   kind: "",
 };
 
-export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
+export function ScheduleManager({ isAdmin = false, pdfImport = false }: { isAdmin?: boolean; pdfImport?: boolean }) {
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [professors, setProfessors] = useState<Option[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [periods, setPeriods] = useState<Period[]>([]);
   const [daysOff, setDaysOff] = useState<DayOff[]>([]);
+  const [levels, setLevels] = useState<Level[]>([]);
   const [weekly, setWeekly] = useState<WeeklyRow[]>([]);
   const [sessions, setSessions] = useState<ScheduleRow[]>([]);
   const [form, setForm] = useState(emptyForm);
@@ -137,6 +146,7 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
   const [importing, setImporting] = useState(false);
   const [week, setWeek] = useState(() => mondayOf(today()));
   const [classFilter, setClassFilter] = useState("");
+  const [search, setSearch] = useState("");
   // Matière list: the group's own subjects, unless "Afficher toutes les matières".
   const [allSubjects, setAllSubjects] = useState(false);
 
@@ -175,6 +185,7 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
         setClasses(options.classes);
         setProfessors(options.professors);
         setSubjects(options.subjects);
+        setLevels(options.levels ?? []);
         setForm((current) => ({
           ...current,
           classId: current.classId || options.classes[0]?.id || "",
@@ -352,7 +363,42 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
   }
   const selectedSubject = subjects.find((item) => item.id === form.subjectId);
   const subjectHours = selectedSubject ? elementsFor(selectedSubject.elements, selectedClass?.parcoursId)[0] : undefined;
-  const weeklyShown = weekly.filter((slot) => !classFilter || slot.classId === classFilter);
+  // Search: every word must appear in the course (matière, code, groupe,
+  // enseignant, salle, jour, type), accents and case ignored.
+  const words = normalize(search).split(" ").filter(Boolean);
+  const matches = (...fields: (string | null | undefined)[]) => {
+    const text = normalize(fields.filter(Boolean).join(" "));
+    return words.every((word) => text.includes(word));
+  };
+  const weeklyShown = weekly.filter(
+    (slot) =>
+      (!classFilter || slot.classId === classFilter) &&
+      matches(
+        slot.subject.name,
+        slot.subject.code,
+        slot.class.name,
+        slot.subgroup,
+        slot.professor?.name,
+        slot.room,
+        weekdays[slot.weekday],
+        slot.startTime,
+        kindLabel(slot.kind),
+        slot.period.name,
+      ),
+  );
+  const sessionsShown = sessions.filter((session) =>
+    matches(
+      session.subject?.name,
+      session.subject?.code,
+      session.class.name,
+      session.subgroup,
+      session.professor?.name,
+      session.room,
+      new Date(session.date).toLocaleDateString("fr-FR", { weekday: "long" }),
+      session.startTime,
+      kindLabel(session.kind),
+    ),
+  );
   const weekDaysOff = daysOff.filter((item) => item.startDate <= shift(week, 6) && item.endDate >= week);
 
   return (
@@ -364,10 +410,10 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
         </p>
       </div>
 
-      <CalendarPanel periods={periods} daysOff={daysOff} onChange={reloadAll} onMessage={setMessage} />
+      <CalendarPanel periods={periods} daysOff={daysOff} levels={levels} onChange={reloadAll} onMessage={setMessage} />
 
-      {/* Admin only: it can create teacher accounts. */}
-      {isAdmin ? <TimetablePdfImport periods={periods} onDone={() => void reloadAll()} /> : null}
+      {/* Admin only; off in production for now (lib/features). */}
+      {isAdmin && pdfImport ? <TimetablePdfImport periods={periods} onDone={() => void reloadAll()} /> : null}
 
       <form onSubmit={save} className="surface-card grid gap-3 rounded-xl p-5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="flex gap-1 rounded-lg bg-surface-2 p-1 sm:col-span-2 lg:col-span-4" role="tablist">
@@ -510,8 +556,17 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
             <option key={item.id} value={item.id}>{item.name}</option>
           ))}
         </select>
+        <Input
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Rechercher : matière, groupe, enseignant, salle, jour…"
+          aria-label="Rechercher un cours"
+          className="min-w-[240px] flex-1"
+        />
         <span className="text-sm text-muted">
           {weeklyShown.length} cours hebdomadaire(s)
+          {words.length ? ` · ${sessionsShown.length} séance(s) cette semaine` : ""}
         </span>
       </div>
 
@@ -541,7 +596,9 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
           ))}
           {weeklyShown.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted">
-              Aucun cours hebdomadaire. Choisissez « Chaque semaine » dans le formulaire.
+              {words.length && weekly.length
+                ? "Aucun cours ne correspond à la recherche."
+                : "Aucun cours hebdomadaire. Choisissez « Chaque semaine » dans le formulaire."}
             </p>
           ) : null}
         </div>
@@ -558,11 +615,12 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
         </div>
         {weekDaysOff.length ? (
           <p className="mb-2 text-sm text-muted">
-            Non travaillé cette semaine : {weekDaysOff.map((item) => item.label).join(", ")}
+            Non travaillé cette semaine :{" "}
+            {weekDaysOff.map((item) => (item.levels.length ? `${item.label} (${concernedText(item, levels)})` : item.label)).join(", ")}
           </p>
         ) : null}
         <div className="space-y-2">
-          {sessions.map((session) => (
+          {sessionsShown.map((session) => (
             <div key={session.id} className="surface-card flex flex-wrap items-center gap-3 rounded-xl p-4">
               <div className="min-w-0 basis-full sm:basis-auto sm:flex-1">
                 <p className="font-medium">
@@ -585,9 +643,9 @@ export function ScheduleManager({ isAdmin = false }: { isAdmin?: boolean }) {
               <Button size="sm" variant="danger" onClick={() => void removeSession(session)}>Supprimer</Button>
             </div>
           ))}
-          {sessions.length === 0 ? (
+          {sessionsShown.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border p-8 text-center text-muted">
-              Aucune séance cette semaine.
+              {words.length && sessions.length ? "Aucune séance ne correspond à la recherche cette semaine." : "Aucune séance cette semaine."}
             </p>
           ) : null}
         </div>

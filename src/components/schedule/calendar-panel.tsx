@@ -11,23 +11,42 @@ export type Period = {
   endDate: string;
   _count: { weeklySlots: number };
 };
-export type DayOff = { id: string; label: string; startDate: string; endDate: string };
+export type Level = { id: string; code: string; name: string };
+// levels: the levels concerned; empty = every level.
+export type DayOff = { id: string; label: string; startDate: string; endDate: string; levels: Level[] };
 
 const formatDay = (key: string) =>
   new Date(`${key}T12:00:00`).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
 
 const emptyPeriod = { id: "", name: "", startDate: "", endDate: "" };
-const emptyDayOff = { label: "", startDate: "", endDate: "" };
+// notConcerned: ids of the levels the day off does not apply to (DS week of
+// the licence only: the master levels keep their courses).
+const emptyDayOff = { id: "", label: "", startDate: "", endDate: "", notConcerned: [] as string[] };
+
+// « Concernés : L1, L2 · Non concernés : M1 » (or every level).
+export function concernedText(item: DayOff, levels: Level[]) {
+  if (!item.levels.length) return "Tous les niveaux";
+  const concerned = new Set(item.levels.map((level) => level.id));
+  const others = levels.filter((level) => !concerned.has(level.id));
+  return [
+    `Concernés : ${item.levels.map((level) => level.code).join(", ")}`,
+    others.length ? `Non concernés : ${others.map((level) => level.code).join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 // Semesters (when weekly courses repeat) and days off (when they don't).
 export function CalendarPanel({
   periods,
   daysOff,
+  levels,
   onChange,
   onMessage,
 }: {
   periods: Period[];
   daysOff: DayOff[];
+  levels: Level[];
   onChange: () => Promise<void>;
   onMessage: (message: string) => void;
 }) {
@@ -69,13 +88,42 @@ export function CalendarPanel({
     if (ok) await onChange();
   }
 
-  async function addDayOff(event: React.FormEvent) {
+  async function saveDayOff(event: React.FormEvent) {
     event.preventDefault();
-    const { ok, data } = await send("/api/schedule/days-off", "POST", dayOff);
+    const concerned = levels.filter((level) => !dayOff.notConcerned.includes(level.id));
+    if (levels.length && !concerned.length) return onMessage("Cochez au moins un niveau concerné.");
+    const { ok, data } = await send("/api/schedule/days-off", dayOff.id ? "PATCH" : "POST", {
+      id: dayOff.id || undefined,
+      label: dayOff.label,
+      startDate: dayOff.startDate,
+      endDate: dayOff.endDate,
+      // Every level ticked: [] = all levels, new ones included.
+      levelIds: dayOff.notConcerned.length ? concerned.map((level) => level.id) : [],
+    });
     if (!ok) return onMessage(data.error);
-    onMessage(`« ${dayOff.label} » ajouté. ${data.message}`);
+    onMessage(`« ${dayOff.label} » ${dayOff.id ? "modifié" : "ajouté"}. ${data.message}`);
     setDayOff(emptyDayOff);
     await onChange();
+  }
+
+  function editDayOff(item: DayOff) {
+    const concerned = new Set(item.levels.map((level) => level.id));
+    setDayOff({
+      id: item.id,
+      label: item.label,
+      startDate: item.startDate,
+      endDate: item.endDate === item.startDate ? "" : item.endDate,
+      notConcerned: item.levels.length ? levels.filter((level) => !concerned.has(level.id)).map((level) => level.id) : [],
+    });
+  }
+
+  function toggleLevel(levelId: string) {
+    setDayOff((current) => ({
+      ...current,
+      notConcerned: current.notConcerned.includes(levelId)
+        ? current.notConcerned.filter((id) => id !== levelId)
+        : [...current.notConcerned, levelId],
+    }));
   }
 
   async function removeDayOff(item: DayOff) {
@@ -144,7 +192,8 @@ export function CalendarPanel({
       <section className="surface-card rounded-xl p-5">
         <h2 className="font-semibold">Jours fériés et vacances</h2>
         <p className="mt-1 text-xs text-muted">
-          Aucun cours hebdomadaire n’est planifié ces jours-là.
+          Aucun cours hebdomadaire n’est planifié ces jours-là pour les niveaux concernés ; les autres niveaux gardent leurs cours
+          (ex. semaine des DS de la licence : décochez les masters).
         </p>
         <ul className="mt-3 divide-y divide-border text-sm">
           {daysOff.map((item) => (
@@ -156,7 +205,11 @@ export function CalendarPanel({
                     ? formatDay(item.startDate)
                     : `${formatDay(item.startDate)} → ${formatDay(item.endDate)}`}
                 </span>
+                <span className="block text-xs text-muted">{concernedText(item, levels)}</span>
               </span>
+              <button type="button" className="text-navy hover:underline" onClick={() => editDayOff(item)}>
+                Modifier
+              </button>
               <button type="button" className="text-red-700 hover:underline" onClick={() => void removeDayOff(item)}>
                 Retirer
               </button>
@@ -164,7 +217,7 @@ export function CalendarPanel({
           ))}
           {daysOff.length === 0 ? <li className="py-2 text-muted">Aucun jour non travaillé.</li> : null}
         </ul>
-        <form onSubmit={addDayOff} className="mt-3 grid gap-2 sm:grid-cols-3">
+        <form onSubmit={saveDayOff} className="mt-3 grid gap-2 sm:grid-cols-3">
           <Input
             required
             placeholder="Vacances d’hiver, Fête de l’indépendance…"
@@ -181,11 +234,33 @@ export function CalendarPanel({
             Au (vide = 1 jour)
             <Input type="date" value={dayOff.endDate} min={dayOff.startDate} onChange={(event) => setDayOff({ ...dayOff, endDate: event.target.value })} />
           </label>
-          <div className="flex items-end">
-            <Button type="submit" size="sm" className="w-full">
-              Ajouter
+          <div className="flex items-end gap-2">
+            <Button type="submit" size="sm" className="flex-1">
+              {dayOff.id ? "Enregistrer" : "Ajouter"}
             </Button>
+            {dayOff.id ? (
+              <Button type="button" size="sm" variant="secondary" onClick={() => setDayOff(emptyDayOff)}>
+                Annuler
+              </Button>
+            ) : null}
           </div>
+          {levels.length ? (
+            <fieldset className="sm:col-span-3">
+              <legend className="text-xs text-muted">Niveaux concernés (décochez les niveaux non concernés)</legend>
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                {levels.map((level) => (
+                  <label key={level.id} className="flex items-center gap-1.5 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={!dayOff.notConcerned.includes(level.id)}
+                      onChange={() => toggleLevel(level.id)}
+                    />
+                    <span title={level.name}>{level.code}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
         </form>
       </section>
     </div>
