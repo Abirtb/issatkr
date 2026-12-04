@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { ScheduleManager } from "@/components/schedule-manager";
 import { getSession } from "@/lib/auth";
+import { timetablePdfImportEnabled } from "@/lib/features";
 
 export default async function SchedulePage() {
   const session = await getSession();
@@ -10,5 +11,5 @@ export default async function SchedulePage() {
   ) {
     redirect("/classes");
   }
-  return <ScheduleManager />;
+  return <ScheduleManager isAdmin={session.role === "ADMIN"} pdfImport={timetablePdfImportEnabled()} />;
 }
